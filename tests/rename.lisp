@@ -243,3 +243,14 @@ or NIL if the rename succeeds."
 (define-test rename-fills-hole-binders :parent rename
   (is equal (holed-rendering "(let ((n 1) (x 2)) x)" '())
       (renamed-holed "(let ((h 1) (x 2)) x)" '(((parse:vars 0 0))) '((parse:vars 0 0)) "N")))
+
+(define-test rename-destructured-rest-parameters :parent rename
+  (is equal (rendered "(defmacro m (x &body (then2 &optional (else 'd))) (list x then2 else))")
+      (renamed "(defmacro m (x &body (then &optional (else 'd))) (list x then else))"
+               '(parse:macro-code (parse:lambda-list 2 0)) "THEN2"))
+  (is equal (rendered "(defmacro m (x &body (then &optional (else2 'd))) (list x then else2))")
+      (renamed "(defmacro m (x &body (then &optional (else 'd))) (list x then else))"
+               '(parse:macro-code (parse:lambda-list 2 2 0)) "ELSE2"))
+  (is equal (rendered "(defmacro m (x &rest (a &key (k2 1))) (list a k2))")
+      (renamed "(defmacro m (x &rest (a &key (k 1))) (list a k))"
+               '(parse:macro-code (parse:lambda-list 2 2 0)) "K2")))

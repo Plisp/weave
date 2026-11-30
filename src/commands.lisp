@@ -201,12 +201,16 @@ Plain list bodies are skipped since they are never focused."
         (declare (ignore view))
         (or (move-child buffer)
             (let ((loc (focus buffer)))
-              (if (and (eq 'parse:eval-form (locsort loc))
-                       (member 'parse:op (parse::location-slots (node-at loc))))
-                  (descend buffer 'parse:op)
+              (if (eq 'parse:eval-form (locsort loc))
+                  (cond ((member 'parse:op (parse::location-slots (node-at loc)))
+                         (descend buffer 'parse:op))
+                        ((member 'parse:elements (parse::location-slots (node-at loc)))
+                         (descend buffer '(parse:elements 0))))
                   (let ((new-id (append (ensure-list (location-id loc)) '(0))))
-                    (if (nth-value 1 (locsort (make-location :node (location-node loc)
-                                                             :id new-id)))
+                    (if (nth-value 1
+                                   (locsort (make-location
+                                             :node (location-node loc)
+                                             :id new-id)))
                         (refocus buffer new-id)
                         (slog `(failed to descend ,loc ,new-id)))))))))
 
@@ -402,17 +406,16 @@ only where `pattern' allows. Returns NIL at the end of a full list."
        (setf (stack buffer) stack)
        (refocus buffer (append-id (location-id list-loc) next))))))
 
-(defun positional-delete-hole (list-loc pattern index buffer stack)
-  "Deletes the hole at `index' of the syntax list at `list-loc' where `pattern' allows.
-Returns true at a hole, consuming the event regardless of whether the deletion is allowed."
+(defun positional-delete-elt (list-loc pattern index buffer stack)
+  "Attempts to delete at `index' of the syntax list at `list-loc' where `pattern' allows.
+Returns true always, but will simply reset to a hole if deletion isn't allowed."
   (let ((list (node-at list-loc)))
-    (when (typep (nth index (elements list)) 'hole)
-      (when (if pattern
-                (parse:pattern-allows-deletion-p pattern (length (elements list)) index)
-                (plusp index))
-        (save-history buffer)
-        (ast-delete list-loc index buffer stack))
-      t)))
+    (if (or (null pattern)
+            (parse:pattern-allows-deletion-p pattern (length (elements list)) index))
+        (progn
+          (save-history buffer)
+          (ast-delete list-loc index buffer stack))
+        (swap-node (car stack) (hole) buffer))))
 
 (defun replace-in-macro-call (location newnode buffer &optional focus-id)
   "Replaces the syntax at `location' in a macro call, which may reparse part of it into a
@@ -492,6 +495,7 @@ addressed by indices."
                             (typep node 'parse:macro-call))
                     (descend buffer 'parse:op)))))
 
+;; toplevel
 (setf (gethash (tui-sys:make-event :kind #\space) *global-key-handlers*)
       (lambda (view buffer)
         (declare (ignore view))
@@ -661,35 +665,35 @@ addressed by indices."
               (focus-first-hole buffer)
               t)))))
 
-(defun rubout-eval-form (buffer)
-  "Replaces a focused evaluated form with a hole, or deletes a focused body hole."
+(defun rubout-body-form (buffer)
+  "Deletes a body hole."
   (let* ((location (focus buffer))
-         (focused (node-at location)))
-    (cond
-      ((parse:form-p focused) (swap-node location (hole) buffer))
-      ((and (typep focused 'hole) (eq 'parse:eval-form (locsort location)))
-       (let ((id (location-id location))
-             (parent (location-node location)))
-         ;; By default only delete children in a body
-         (cond
-           ((bodylike-id id)
-            (let ((body-loc (make-location :node parent :id (parent-id id))))
-              (save-history buffer)
-              (if (< 1 (length (elements (node-at body-loc))))
-                  (ast-delete body-loc (id-index id) buffer)
-                  (edit-list body-loc
-                             (lambda (body)
-                               (list-remove (elements body) (id-index id)))
-                             (move-back parent id) buffer (stack buffer)))))
-           ((and (integerp id) (< 1 (length (ast buffer))))
-            (setf (ast buffer) (list-remove (ast buffer) id))
-            (setf (stack buffer)
-                  (list (make-location :node (ast buffer) :id (max 0 (1- id))))))))))))
+         (id (location-id location))
+         (parent (location-node location)))
+    (when (bodylike-id id)
+      (let ((body-loc (make-location :node parent :id (parent-id id))))
+        (save-history buffer)
+        (if (< 1 (length (elements (node-at body-loc))))
+            (ast-delete body-loc (id-index id) buffer)
+            (edit-list body-loc
+                       (lambda (body)
+                         (list-remove (elements body) (id-index id)))
+                       (move-back parent id) buffer (stack buffer)))))))
 
+;; toplevel deletion
 (setf (gethash (tui-sys:make-event :kind #\rubout) *default-key-handlers*)
       (lambda (view buffer)
         (declare (ignore view))
-        (rubout-eval-form buffer)))
+        (let* ((location (focus buffer))
+               (id (location-id location)))
+          ;; note: only integerp id is toplevel
+          (when (integerp id)
+            (cond
+              ((and (typep (node-at location) 'hole) (< 1 (length (ast buffer))))
+               (setf (ast buffer) (list-remove (ast buffer) id))
+               (setf (stack buffer)
+                     (list (make-location :node (ast buffer) :id (max 0 (1- id))))))
+              (t (swap-node location (hole) buffer)))))))
 
 ;;; literals
 (defun start-literal (node location buffer c)
@@ -1210,7 +1214,12 @@ A package prefix on `node' restricts candidates to that package and visibility."
                     (replace-ref (subseq prefix 0 (1- (length prefix)))
                      (buffer-package buffer) nil)
                     (setf (completion-state buffer) nil)))
-              t))))))))
+              t)))
+          ((char= c #\')
+           (let ((newnode (make-instance 'parse:quote-form
+                           :op (parse:symbol-reify 'quote t)
+                           :thing node)))
+             (swap-node location newnode buffer))))))))
 
 ;;; functions
 (defparameter *fun-key-handlers* (make-hash-table :test #'equal))
@@ -1231,7 +1240,14 @@ A package prefix on `node' restricts candidates to that package and visibility."
                (i (if (bodylike-id id) (1+ (id-index id)) 0)))
           (insert-or-jump (make-location :node fun-node :id 'parse:body) i buffer stack))))
 
-(setf (gethash (tui-sys:make-event :kind #\rubout) *fun-key-handlers*) #'rubout-eval-form)
+(setf (gethash (tui-sys:make-event :kind #\rubout) *fun-key-handlers*)
+      (lambda (buffer)
+        (let ((loc (focus buffer)))
+          (when (eq 'parse:body (parse:id-slot (location-id loc)))
+            (if (typep (node-at loc) 'hole)
+                (rubout-body-form buffer)
+                (swap-node loc (hole) buffer)))
+          t)))
 
 (defun wrap-arith (op buffer)
   "take first arithmetic operator with greater precedence than `op'
@@ -1419,6 +1435,10 @@ already and focuses the hole. Saves history and returns true."
                (third id))))
        (save-history buffer)
        (ast-delete (make-location :node node :id (parent-id id)) (third id) buffer stack))
+      ((and (consp id)
+            (= (length id) 3)
+            (eq 'parse:eval-form (locsort loc)))
+       (swap-node loc (hole) buffer))
       (template
        (let ((rest-loc (make-location :node node :id slot)))
          (flet ((reset ()
@@ -1541,18 +1561,16 @@ already and focuses the hole. Saves history and returns true."
             (#\rubout
              (cond
                ((not (under-qq-reader-wrapper-p node id))
-                (if (eq (locsort loc) 'parse:eval-form)
-                    (progn
-                      (rubout-eval-form buffer)
-                      t)
-                    (rubout-tree-slot loc stack buffer)))
+                (rubout-tree-slot loc stack buffer))
                ((zerop (id-index id))
                 (let ((wrapper (make-location :node node :id (parent-id id))))
                   (swap-node wrapper (second (elements (node-at wrapper))) buffer)))
                ((typep (node-at loc) 'hole)
                 (rubout-tree-slot
                  (make-location :node node :id (outer-qq-reader-wrapper-id node id))
-                 stack buffer))))
+                 stack buffer))
+               ;; under marker
+               (t (swap-node loc (hole) buffer))))
             (#\(
              (unless (eq (locsort loc) 'parse:eval-form)
                (wrap-in-list loc buffer stack)))))))))
@@ -1566,11 +1584,6 @@ already and focuses the hole. Saves history and returns true."
              (stack (member node (stack buffer) :key #'location-node)))
     (funcall handler stack buffer)))
 
-(setf (gethash (tui-sys:make-event :kind #\rubout) *fun-code-key-handlers*)
-      (lambda (stack buffer)
-        (declare (ignore stack buffer))
-        t))
-
 (setf (gethash (tui-sys:make-event :kind #\space) *fun-code-key-handlers*)
       (lambda (stack buffer)
         (let* ((loc (car stack))
@@ -1583,25 +1596,23 @@ already and focuses the hole. Saves history and returns true."
                          (or (positional-insert-hole
                               (make-location
                                :node node
-                               :id (cons 'parse:lambda-list (butlast path)))
-                              (parse:lambda-list-element-pattern node (butlast path))
+                               :id (cons 'parse:lambda-list (slog (butlast path))))
+                              (parse:lambda-list-element-pattern
+                               (parse:lambda-list node)
+                               (parse::lambda-list-kind node)
+                               (butlast path))
                               (lastcar path) buffer stack)
                              (parameter-insert (butlast path))))))
             (trivia:cmatch (location-id loc)
               ((list* (eql 'parse:decls) path)
                (insert-into (parent-id (location-id loc)) (1+ (lastcar path))))
-              ((list (eql 'parse:lambda-list) (and (type integer) i))
-               (insert-into 'parse:lambda-list (1+ i)))
               ((eql 'parse:lambda-list)
-               (if (emptyp (elements (parse:get-location node 'parse:lambda-list)))
+               (if (or (emptyp (elements (parse:get-location node 'parse:lambda-list)))
+                       (not (eq stack (stack buffer))))
                    (insert-into 'parse:lambda-list 0)
                    (insert-into 'parse:body 0)))
-              ((list (eql 'parse:lambda-list) (and (type integer) i)
-                (and (type integer) j))
-               (parameter-insert (list i j)))
-              ((list (eql 'parse:lambda-list) (and (type integer) i) (and (type integer) j)
-                (and (type integer) k))
-               (parameter-insert (list i j k)))
+              ((list* (eql 'parse:lambda-list) path)
+               (parameter-insert path))
               ((eql 'parse:docstring) (insert-into 'parse:body 0))
               ((list (eql 'parse:body) (and (type integer) i))
                (insert-into 'parse:body (1+ i))))))))
@@ -1620,7 +1631,7 @@ already and focuses the hole. Saves history and returns true."
                           (ref-list param (hole)))
                         (append-id (location-id loc) 1) buffer stack))))))
 
-(defun rubout-tree-slot (loc stack buffer)
+(defun rubout-tree-slot (loc stack buffer &optional focus-id)
   "Deletes at `loc', keeping focus valid when a declaration list becomes empty.
 Returns true."
   (save-history buffer)
@@ -1631,9 +1642,9 @@ Returns true."
                (parent (make-location :node node :id parent-id)))
           (if (= 1 (length (elements (node-at parent))))
               (edit-list parent (constantly nil)
-                         (if (member parent-id '(parse:decls parse:decls))
+                         (if (eq parent-id 'parse:decls)
                              (move-back node parent-id)
-                             parent-id)
+                             (or focus-id parent-id))
                          buffer stack)
               (ast-delete parent (lastcar id) buffer stack)))
         (swap-node loc (hole) buffer))))
@@ -1648,24 +1659,49 @@ Returns true."
              (when (location= loc (focus buffer))
                (if (and (= (length (parse:body node)) 1) (typep (node-at loc) 'hole))
                    t
-                   (rubout-eval-form buffer))))
+                   (rubout-body-form buffer))))
             ((list* (eql 'parse:decls) _) (rubout-tree-slot loc stack buffer))
-            ((list (eql 'parse:lambda-list) (and (type integer) i))
-             (save-history buffer)
-             (if (= 1 (length (elements (node-at ll-loc))))
-                 (swap-node ll-loc (ref-list) buffer)
-                 (ast-delete ll-loc i buffer stack)))
-            ((list (eql 'parse:lambda-list) (and (type integer) i) (and (type integer) j))
-             (positional-delete-hole (make-location :node node :id `(parse:lambda-list ,i))
-              (parse:lambda-list-element-pattern node (list i)) j buffer stack))
-            ((list (eql 'parse:lambda-list) (and (type integer) i) (and (type integer) j)
-              (and (type integer) k))
-             (positional-delete-hole
-              (make-location :node node :id `(parse:lambda-list ,i ,j))
-              (parse:lambda-list-element-pattern node (list i j)) k buffer stack))
             ((eql 'parse:lambda-list)
              (save-history buffer)
-             (swap-node ll-loc (ref-list) buffer))))))
+             (swap-node ll-loc (ref-list) buffer))
+            ((list* (eql 'parse:lambda-list) path)
+             (save-history buffer)
+             (let ((parent-id (butlast path)))
+               (if (null parent-id)
+                   (if (= 1 (length (elements (node-at ll-loc))))
+                       (swap-node ll-loc (ref-list) buffer)
+                       (rubout-body-form buffer))
+                   (positional-delete-elt
+                    (make-location :node node :id (cons 'parse:lambda-list parent-id))
+                    (parse:lambda-list-element-pattern
+                     (parse:lambda-list node)
+                     (parse::lambda-list-kind node) parent-id)
+                    (lastcar path)
+                    buffer stack))))))))
+
+;; () and vectors
+(defmethod handle-key ((node ref-list) view location buffer event)
+  (when (eq 'parse:eval-form (locsort location))
+    (when-let ((stack (member node (stack buffer) :key #'location-node)))
+      (let* ((loc (car stack))
+             (id (location-id loc)))
+        (case (tui-sys:event-kind event)
+          (#\space
+           (cond ((eq id :open)
+                  (swap-node (second stack)
+                             (make-instance 'ref-list :elements (cons (hole)
+                                                                      (elements node))
+                                                      :kind (parse:kind node))
+                             buffer)
+                  (descend buffer '(elements 0)))
+                 ((consp id)
+                  (insert-or-jump (make-location :node node :id (parent-id id))
+                                  (1+ (lastcar id)) buffer stack))))
+          (#\rubout
+           (unless (eq id :open)
+             (rubout-tree-slot loc stack buffer (when (= 1 (length (elements node)))
+                                                  :open))))
+          (#\( (wrap-in-list loc buffer stack)))))))
 
 ;;; misc
 ;; TODO inspector
@@ -1705,58 +1741,56 @@ Returns true."
                  :x (tui:rect-x2 rect)
                  :y (tui:rect-y rect))))))))
 
-(setf (gethash (tui-sys:make-event :kind :right-arrow :controlp t) *default-key-handlers*)
-      (lambda (view buffer)
-        (declare (ignore view))
-        (let* ((stack (stack buffer))
-               (loc (car stack))
-               (up (location-node loc))
-               (ploc (cadr stack))
-               (upup (location-node ploc)))
-          (when (and (is-binop-call up)
-                     (is-binop-call upup)
-                     (trivia:match (location-id ploc)
-                       ((list (eql 'parse:body) (eql 0)) t))
-                     (trivia:match (location-id loc)
-                       ((list (eql 'parse:body) (eql 1)) t)))
-            (swap-node (caddr stack)
-                       (make-instance 'parse:function-call
-                        :op (parse:op up)
-                        :body (list (first (parse:body up))
-                                    (make-instance 'parse:function-call
-                                     :op (parse:op upup)
-                                     :body (list (second (parse:body up))
-                                                 (second (parse:body upup))))))
-                       buffer)
-            (descend buffer '(parse:body 1))
-            (descend buffer '(parse:body 0))))))
-
-(setf (gethash (tui-sys:make-event :kind :left-arrow :controlp t) *default-key-handlers*)
-      (lambda (view buffer)
-        (declare (ignore view))
-        (let* ((stack (stack buffer))
-               (loc (car stack))
-               (up (location-node loc))
-               (ploc (cadr (stack buffer)))
-               (upup (location-node ploc)))
-          (when (and (is-binop-call up)
-                     (is-binop-call upup)
-                     (trivia:match (location-id ploc)
-                       ((list (eql 'parse:body) (eql 1)) t))
-                     (trivia:match (location-id loc)
-                       ((list (eql 'parse:body) (eql 0)) t)))
-            (swap-node (caddr stack)
-                       (make-instance 'parse:function-call
-                        :op (parse:op up)
-                        :body (list (make-instance 'parse:function-call
-                                     :op (parse:op upup)
-                                     :body (list (first (parse:body upup))
-                                                 (first (parse:body up))))
-                                    (second (parse:body up))))
-                       buffer)
-            (descend buffer '(parse:body 0))
-            (descend buffer '(parse:body 1))))))
-
+;; (setf (gethash (tui-sys:make-event :kind :right-arrow :controlp t) *default-key-handlers*)
+;;       (lambda (view buffer)
+;;         (declare (ignore view))
+;;         (let* ((stack (stack buffer))
+;;                (loc (car stack))
+;;                (up (location-node loc))
+;;                (ploc (cadr stack))
+;;                (upup (location-node ploc)))
+;;           (when (and (is-binop-call up)
+;;                      (is-binop-call upup)
+;;                      (trivia:match (location-id ploc)
+;;                        ((list (eql 'parse:body) (eql 0)) t))
+;;                      (trivia:match (location-id loc)
+;;                        ((list (eql 'parse:body) (eql 1)) t)))
+;;             (swap-node (caddr stack)
+;;                        (make-instance 'parse:function-call
+;;                         :op (parse:op up)
+;;                         :body (list (first (parse:body up))
+;;                                     (make-instance 'parse:function-call
+;;                                      :op (parse:op upup)
+;;                                      :body (list (second (parse:body up))
+;;                                                  (second (parse:body upup))))))
+;;                        buffer)
+;;             (descend buffer '(parse:body 1))
+;;             (descend buffer '(parse:body 0))))))
+;; (setf (gethash (tui-sys:make-event :kind :left-arrow :controlp t) *default-key-handlers*)
+;;       (lambda (view buffer)
+;;         (declare (ignore view))
+;;         (let* ((stack (stack buffer))
+;;                (loc (car stack))
+;;                (up (location-node loc))
+;;                (ploc (cadr (stack buffer)))
+;;                (upup (location-node ploc)))
+;;           (when (and (is-binop-call up)
+;;                      (is-binop-call upup)
+;;                      (trivia:match (location-id ploc)
+;;                        ((list (eql 'parse:body) (eql 1)) t))
+;;                      (trivia:match (location-id loc)
+;;                        ((list (eql 'parse:body) (eql 0)) t)))
+;;             (swap-node (caddr stack)
+;;                        (make-instance 'parse:function-call
+;;                         :op (parse:op up)
+;;                         :body (list (make-instance 'parse:function-call
+;;                                      :op (parse:op upup)
+;;                                      :body (list (first (parse:body upup))
+;;                                                  (first (parse:body up))))
+;;                                     (second (parse:body up))))
+;;                        buffer)
+;;             (descend buffer '(parse:body 0))
+;;             (descend buffer '(parse:body 1))))))
 (defun close-focused-buffer (ui)
   "Closes the focused buffer in `ui' and clears related context."
   (when-let (buffer (focused-buffer ui))

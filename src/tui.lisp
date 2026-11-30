@@ -335,6 +335,11 @@ Must NOT perform context side effects if `measuring'."))
   (or (gethash node *render-environments*)
       (setf (gethash node *render-environments*) (make-hash-table :test #'equal))))
 
+(defun ref-list-eval-p (location)
+  (or ; toplevel
+   (and (listp (location-node location)) (integerp (location-id location)))
+   (eq 'parse:eval-form (locsort location))))
+
 (defun precompute-form-environments (location)
   "Visits a staged toplevel form once, associating its locations with lexical environments."
   (when (not (nth-value 1
@@ -362,7 +367,7 @@ Must NOT perform context side effects if `measuring'."))
                  (cond
                    ((gen-list-p value)
                     (loop for i below (length (elements value))
-                          do (visit (if (and (listp node) (integerp id))
+                          do (visit (if (ref-list-eval-p loc)
                                         (make-location :node value :id (list 'elements i))
                                         (make-location :node node :id (append-id id i)))
                                     env)))
@@ -385,8 +390,9 @@ Must NOT perform context side effects if `measuring'."))
 (defun environment-at-uncached (stack)
   (let ((env (parse:make-env)))
     (dolist (loc (reverse stack))
-      (when (member (locsort loc) '(parse:eval-form parse:function-code
-                                    parse:fun-designator parse:variable-declarator))
+      (when (member (locsort loc)
+                    '(parse:eval-form parse:function-code parse:fun-designator
+                      parse:variable-declarator))
         (setf env (parse:location-env (location-node loc) (location-id loc) env))))
     env))
 
@@ -1001,7 +1007,7 @@ Uses shared scratch cells and clears the touched scratch area on exit."
 recursively unless `delimited' is :shallow. It's opening parens is selectable."
   (setf layout-rule (or layout-rule (indent:indent-rule (elements l))))
   (let* ((location (car stack))
-         (rootp (and (listp (location-node location)) (integerp (location-id location))))
+         (rootp (ref-list-eval-p location))
          (contents-location (if rootp (make-location :node l :id 'elements) location))
          (contents-stack (if rootp stack (cdr stack)))
          (focused (location= location (focus context)))

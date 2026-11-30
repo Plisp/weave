@@ -17,6 +17,8 @@
            #:map-node
            #:append-id
            #:parent-id
+           #:id-index
+           #:id-slot
            #:update
            #:root
            #:path-to-stack
@@ -532,9 +534,9 @@ so a name test alone can't distinguish #:|.| from a dot."))
 (defun lexical-symbol-ref (node loc)
   (and (typep node 'symbol-ref)
        (let ((sort (locsort loc)))
-        (or (member sort '(eval-form fun-designator variable-declarator))
-            (function-position-p loc)
-            (block-position-p loc)))))
+         (or (member sort '(eval-form fun-designator variable-declarator))
+             (function-position-p loc)
+             (block-position-p loc)))))
 
 (defun unexpanded-macro-op-p (loc)
   (let ((node (location-node loc)))
@@ -1267,49 +1269,60 @@ destructuring patterns are denoted by t."
         ((member section '(&optional &aux)) '(&or var (var &optional init svar)))
         (t 'var))))
 
-  (defun lambda-list-place-pattern (code path)
-    "Returns the pattern constraining the element at the indices `path' in the lambda list
-of the function-code `code', T where unconstrained."
-    (if (rest path)
-        (if-let (parent (lambda-list-element-pattern code (butlast path)))
-          (car (nth (lastcar path) (pattern-positions parent)))
-          t)
-        (lambda-list-section-pattern (lambda-list-kind code)
-         (lambda-list-section (lambda-list code) (first path)))))
+  (defun lambda-list-place-pattern (lambda-list kind path)
+    "Returns the pattern constraining the element at the indices `path' in `lambda-list',
+T where unconstrained."
+    (let* ((section (lambda-list-section lambda-list (car path)))
+           (gen-pattern (lambda-list-section-pattern kind section)))
+      (cond
+        ;; (n)
+        ((null (rest path)) (if (and (eq kind :macro-lambda)
+                                     (null section))
+                                t
+                                gen-pattern))
+        ((eq gen-pattern t)
+         ;; macro-lambda destructuring part, recurse
+         (lambda-list-place-pattern (gen-nth (car path) lambda-list) kind (rest path)))
+        ;; (n i j)
+        (t (if-let (parent (lambda-list-element-pattern lambda-list kind (butlast path)))
+             (car (nth (lastcar path) (pattern-positions parent)))
+             t)))))
 
-  (defun lambda-list-element (code path)
+  (defun lambda-list-element (lambda-list path)
     (reduce (lambda (form index)
               (gen-nth index form))
             path
-            :initial-value (lambda-list code)))
+            :initial-value lambda-list))
 
-  (defun lambda-list-element-pattern (code path)
-    "The alternative matched by the element at the indices `path' in the lambda list of the
-function-code `code', NIL where unconstrained, e.g. by destructuring."
-    (matching-pattern (lambda-list-place-pattern code path)
-     (lambda-list-element code path)))
+  (defun lambda-list-element-pattern (lambda-list kind path)
+    "The alternative matched by the element at the indices `path' in `lambda-list',
+NIL where unconstrained, e.g. by destructuring."
+    (matching-pattern (lambda-list-place-pattern lambda-list kind path)
+     (lambda-list-element lambda-list path)))
 
   (defun lambda-list-wrap-p (code path)
     "Does list wrapping the element at `path' of the lambda list of function-code `code'
 keep it well-formed?"
-    (let ((place (lambda-list-place-pattern code path))
-          (element (lambda-list-element code path))
-          (macrop (eq (lambda-list-kind code) :macro-lambda)))
-      (cond
-        ((eq place t) t)
-        ((ref-find-kw element lambda-list-keywords) nil)
-        ((gen-list-p element) macrop)
-        ((rest path)
-         (or (eq place 'specializer)
-             (and macrop (eq place 'var))
-             (some (lambda (alternative)
-                     (consp (car (nth (lastcar path) (pattern-positions alternative)))))
-                   (compound-pattern-alternatives
-                    (lambda-list-place-pattern code (butlast path))))))
-        (t
-         (some (lambda (alternative)
-                 (symbolp (car (first (pattern-positions alternative)))))
-               (compound-pattern-alternatives place)))))))
+    (let* ((kind (lambda-list-kind code))
+           (place (lambda-list-place-pattern (lambda-list code) kind path))
+           (element (lambda-list-element (lambda-list code) path)))
+      (flet ((wrappable ()
+               (some (lambda (alternative)
+                       (symbolp (car (first (pattern-positions alternative)))))
+                     (compound-pattern-alternatives place))))
+       (cond
+         ((ref-find-kw element lambda-list-keywords) nil)
+         ((eq place t) t)
+         ;; no support for &optional/&key destructuring for now. Only eclector uses this
+         ((gen-list-p element) nil)
+         ((eq place 'specializer) t)
+         ;; (k :kw)
+         ((some (lambda (alternative)
+                  (consp (car (nth (lastcar path) (pattern-positions alternative)))))
+                (compound-pattern-alternatives
+                 (lambda-list-place-pattern (lambda-list code) kind (butlast path))))
+          t)
+         (t (wrappable)))))))
 
 (defun sort-node (children)
   (if (every (lambda (child)
@@ -1846,8 +1859,7 @@ Generally the tag name refers to a slot-value and (tag integer*) index tree stru
                             (&declarations
                              (push `((eql ',part) (mapcar #'declaration-tree (,part node)))
                                    sort-clauses))
-                            (&tree
-                             (push `((eql ',part) 'unevaluated) sort-clauses))
+                            (&tree (push `((eql ',part) 'unevaluated) sort-clauses))
                             (&rest
                              (when-let (pattern (cdr (assoc part rest-patterns)))
                                (multiple-value-bind (binder-tag value-tag value-kind)
