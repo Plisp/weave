@@ -116,7 +116,8 @@
     (ref-list (and (null (elements node)) (null (elements query))))
     (macro-call
      (and (symbol-ref= (op node) (op query))
-          (spec-match (body node) (body query) 'unevaluated)))
+          ;; must use unparsed to be up-to-date
+          (spec-match (to-syntax node) (to-syntax query) 'unevaluated)))
     (t ; recursive cases
       (let ((success t))
         (map-node query

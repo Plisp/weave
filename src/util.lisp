@@ -25,7 +25,8 @@
            #:vconc
            #:lambda-list-section-start
            #:short-package-name
-           #:lerp-from-black))
+           #:lerp-from-black
+           #:reresolve-package))
 
 (in-package #:weave-utils)
 
@@ -282,3 +283,8 @@ Returns the preceding parameters as a second value."
           do (push (car rest) prefix)
           finally (return (revappend prefix (acons key new (cdr rest)))))
     (acons key new alist)))
+
+(defun reresolve-package (new-name package)
+  (multiple-value-bind (s status)
+      (find-symbol new-name package)
+    (if status (symbol-package s) package)))

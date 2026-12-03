@@ -178,11 +178,6 @@
   "Suitable as a comparison predicate between symbol-ref, symbol"
   (and (string= (name node) sym) (eq (home-package node) (symbol-package sym))))
 
-(defun reresolve-package (new-name package)
-  (multiple-value-bind (s status)
-      (find-symbol new-name package)
-    (if status (symbol-package s) package)))
-
 (defrecord hole ()
   ((inlay :init "hole" :mutable t :type simple-string)
    (text :init "" :mutable t :type simple-string))

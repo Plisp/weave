@@ -641,7 +641,7 @@ addressed by indices."
       (swap-node (focus buffer)
                  (make-instance 'parse:symbol-ref
                   :name (text node)
-                  :home-package (buffer-package buffer))
+                  :home-package (find-package "CL"))
                  buffer))))
 
 (setf (gethash (tui-sys:make-event :kind #\newline) *global-key-handlers*)
@@ -672,7 +672,7 @@ addressed by indices."
               (setf ref
                     (make-instance 'parse:symbol-ref
                      :name (text ref)
-                     :home-package (buffer-package buffer))))
+                     :home-package (find-package "CL"))))
             ;;
             (when-let (call (build-call ref nil buffer))
               (swap-node (focus buffer) call buffer)
@@ -748,9 +748,10 @@ addressed by indices."
                 ((digit-char-p c)
                  (make-instance 'parse:integer-literal :str (strcat prefix (string c))))
                 ((and (member prefix '("-" "+") :test #'string=) (symbol-char-p c))
-                 (make-instance 'parse:symbol-ref
-                  :name (string-upcase (strcat prefix (string c)))
-                  :home-package (buffer-package buffer))))))
+                 (let ((name (string-upcase (strcat prefix (string c)))))
+                   (make-instance 'parse:symbol-ref
+                    :name name
+                    :home-package (reresolve-package name (buffer-package buffer))))))))
     (when new
       (let ((funquotep (typep new 'parse:function-form)))
         (swap-node location
@@ -768,11 +769,12 @@ addressed by indices."
 
 ;;; holes
 (defun insert-symbol (char location buffer)
-  (swap-node location
-             (make-instance 'parse:symbol-ref
-              :name (string-upcase char)
-              :home-package (buffer-package buffer))
-             buffer)
+  (let ((name (string-upcase char)))
+    (swap-node location
+               (make-instance 'parse:symbol-ref
+                :name name
+                :home-package (reresolve-package name (buffer-package buffer)))
+               buffer))
   (start-completion nil buffer))
 
 (defun quasiquote-depth (stack)
@@ -852,11 +854,12 @@ addressed by indices."
       (trivia:match (slog (locsort location))
         ((eql 'parse:binder)
          (when (and (symbol-char-p c) (not (digit-char-p c)))
-           (swap-node location
-                      (make-instance 'parse:symbol-ref
-                       :name (string-upcase c)
-                       :home-package (buffer-package buffer))
-                      buffer)
+           (let ((name (string-upcase c)))
+             (swap-node location
+                        (make-instance 'parse:symbol-ref
+                         :name name
+                         :home-package (reresolve-package name (buffer-package buffer)))
+                        buffer))
            (start-completion nil buffer)))
         ((eql 'parse:eval-form)
          (cond
@@ -1095,7 +1098,7 @@ addressed by indices."
 A package prefix on `node' restricts candidates to that package and visibility."
   (let* ((prefix (and (typep node 'parse:symbol-ref)
                       (symbol-ref-prefix node (buffer-package buffer))))
-         (package (if prefix (parse:home-package node) (slog (buffer-package buffer))))
+         (package (if prefix (parse:home-package node) (buffer-package buffer)))
          (result (make-array 0 :adjustable t :fill-pointer 0))
          (seen (make-hash-table :test #'eq)))
     ;;
@@ -1140,10 +1143,22 @@ A package prefix on `node' restricts candidates to that package and visibility."
            (prefix (symbol-ref-prefix node (buffer-package buffer)))
            (home (if prefix (parse:home-package node) (buffer-package buffer)))
            (c (tui-sys:event-kind event)))
-      (labels ((replace-ref (name home prefix &optional (refilter t))
+      (labels ((resolve-package-name (name)
+                 (or (cdr (assoc name
+                                 (slynk-backend:package-local-nicknames
+                                  (buffer-package buffer))
+                                 :test #'string-equal))
+                     (let ((name (string-trim '(#\:) name)))
+                       (if (emptyp name)
+                           (find-package "KEYWORD")
+                           (find-package name)))
+                     home))
+               (replace-ref (name home prefix &optional (refilter t))
+                 (declare (ignore home))
                  (let ((new (make-instance 'parse:symbol-ref
                              :name name
-                             :home-package home
+                             :home-package (reresolve-package name
+                                            (resolve-package-name prefix))
                              :input-prefix prefix)))
                    (swap-node location new buffer)
                    (setf (completion-state buffer)
@@ -1188,8 +1203,10 @@ A package prefix on `node' restricts candidates to that package and visibility."
                                              (swap-node location
                                                         (make-instance 'parse:symbol-ref
                                                          :name new-name
-                                                         :home-package (parse:home-package
-                                                                        node))
+                                                         :home-package (reresolve-package
+                                                                        new-name
+                                                                        (parse:home-package
+                                                                         node)))
                                                         buffer))
                                            (return-from rename-edit t))))))
                       (clear-function-indent-cache (stack buffer) buffer)
@@ -1217,12 +1234,7 @@ A package prefix on `node' restricts candidates to that package and visibility."
           ((char= c #\:)
            (cond
              ((null prefix)
-              (let* ((context (buffer-package buffer))
-                     (package (or (cdr (assoc name
-                                              (slynk-backend:package-local-nicknames
-                                               context)
-                                              :test #'string-equal))
-                                  (find-package name))))
+              (let ((package (resolve-package-name name)))
                 (when package
                   (replace-ref "" package (strcat name ":")))))
              ((and (zerop (length name)) (not (ends-with-subseq "::" prefix)))
