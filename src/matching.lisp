@@ -100,12 +100,13 @@
   "An exact match between evaluated nodes."
   (declare (ignore sort))
   (unless (or (eq (type-of node) (type-of query))
+              (null query)
               ;; integer hole?
               (typep query 'hole))
     (return-from node-match))
   ;; special case needed: macros and backquote should be traversed once
   (typecase query
-    (null (null node))
+    (null t) ; allow absence in query e.g. docstring
     (hole t)
     (symbol-ref (symbol-ref= node query))
     (ratio-literal

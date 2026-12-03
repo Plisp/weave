@@ -1724,7 +1724,8 @@ second\"" (parse:str (parse::docstring code))))
          (symbols (w::completion-candidates ui)))
     (is eq t (vectorp symbols))
     (is eq t (not (null (find 'car symbols))))
-    (is eq nil (find 'completion-visible-symbols symbols))))
+    (is eq t (not (null (find 'completion-visible-symbols symbols)))
+        "internal symbols of the buffer package are candidates")))
 
 (define-test completion-existing-package-prefix :parent editing
   (let ((ui (ui-for "uncursed:rect")))

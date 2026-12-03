@@ -42,6 +42,12 @@
   (is eq nil (matches "(if a b)" "(if a b c)"))
   (is eq t (matches "(if a b c)" (holed "(if a b z)" '(parse:else)))))
 
+(define-test absent-query-slots-match-anything :parent matching
+  (is eq t (matches "(if a b c)" "(if a b)"))
+  (is eq t (matches "(defun f (x) \"doc\" x)" "(defun f (x) x)"))
+  (is eq t (matches "(flet ((f (x) \"doc\" x)) (f 1))" "(flet ((f (x) x)) (f 1))"))
+  (is eq t (matches "(lambda (x) \"doc\" (declare (ignore x)) 1)" "(lambda (x) 1)")))
+
 (define-test holes-match-anything :parent matching
   (is eq t (matches "(let ((x 1)) x)" (holed "(let ((x z)) x)" '((parse:vars 0 1)))))
   (is eq t (matches "(let ((x 1) (y 2)) x)" (holed "(let ((z 1) (y 2)) x)" '((parse:vars 0 0)))))

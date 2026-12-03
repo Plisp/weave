@@ -555,10 +555,12 @@ addressed by indices."
                             (declare (ignore val))
                             (case sort
                               (&body
-                               (setf res (update res id old-body))
+                               (when old-body
+                                 (setf res (update res id old-body)))
                                (return-from fill))
                               (parse:eval-form
-                               (setf res (update res id (pop old-body))))))))
+                               (when old-body
+                                 (setf res (update res id (pop old-body)))))))))
         res)
       (let ((syntax (apply #'ref-list (parse:copy-node ref)
                            (build-arglist fname
@@ -582,6 +584,7 @@ addressed by indices."
           (when-let (call (build-call name-node nil buffer))
             (swap-node (focus buffer) call buffer)
             (focus-first-hole buffer)))
+         (parse:binder (swap-node (focus buffer) (parse:symbol-reify s) buffer))
          (parse:unevaluated
           (when-let (call (build-call name-node nil buffer))
             (swap-node (focus buffer) (parse:to-syntax call) buffer)
@@ -853,7 +856,8 @@ addressed by indices."
                       (make-instance 'parse:symbol-ref
                        :name (string-upcase c)
                        :home-package (buffer-package buffer))
-                      buffer)))
+                      buffer)
+           (start-completion nil buffer)))
         ((eql 'parse:eval-form)
          (cond
            ((and (char= c #\() (not (typep (location-node location) 'parse:macro-call)))
@@ -1091,7 +1095,7 @@ addressed by indices."
 A package prefix on `node' restricts candidates to that package and visibility."
   (let* ((prefix (and (typep node 'parse:symbol-ref)
                       (symbol-ref-prefix node (buffer-package buffer))))
-         (package (if prefix (parse:home-package node) (buffer-package buffer)))
+         (package (if prefix (parse:home-package node) (slog (buffer-package buffer))))
          (result (make-array 0 :adjustable t :fill-pointer 0))
          (seen (make-hash-table :test #'eq)))
     ;;
@@ -1114,9 +1118,12 @@ A package prefix on `node' restricts candidates to that package and visibility."
                 (when (and (typep name 'parse:symbol-ref) (parse:home-package name))
                   (collect (intern (parse:name name) (parse:home-package name))))))
             (dolist (loaded (list-all-packages))
-              (do-external-symbols (symbol loaded)
+              (do-symbols (symbol loaded)
+                ;; collect exported or current-package internal symbols
                 (unless (keywordp symbol)
-                  (collect symbol)))))))
+                  (let ((status (nth-value 1 (find-symbol (symbol-name symbol) loaded))))
+                    (when (or (eq status :external) (eq loaded package))
+                      (collect symbol)))))))))
     result))
 
 (defun lambda-list-parameter-location-p (location)
@@ -1190,6 +1197,12 @@ A package prefix on `node' restricts candidates to that package and visibility."
                       (when (or (null (edit-loc buffer))
                                 (not (location= location (edit-loc buffer))))
                         (save-history buffer))
+                      ;; completion
+                      (let ((new (node-at (car newstack))))
+                        (setf (completion-state buffer)
+                              (make-completion-state
+                               :anchor new
+                               :candidates (completion-candidates buffer (slog new)))))
                       ;;
                       (setf (edit-loc buffer) (car newstack))
                       (commit-edit buffer newstack))))
@@ -1791,7 +1804,7 @@ the search query since the last search, displacing the focus."
                  (i (mod (incf (search-cursor buffer)) (length results))))
             (setf (stack target-buffer)
                   (parse:path-to-stack (aref results i) (ast target-buffer))))
-          ;; TODO incremental search
+          ;; TODO incremental search (need recursive positional comparison with map-node)
           (let ((results (flex-vector)))
             (loop for i from 0
                   for toplevel-form in (ast target-buffer)
@@ -1800,7 +1813,7 @@ the search query since the last search, displacing the focus."
                       (lambda (path)
                         ;; TODO trie conversion
                         (vector-push-extend (cons i (reverse path)) results))))
-            ;;(slog results)
+            (slog results)
             ;; TODO highlight rebased non-hole paths
             (let ((new-cursor (or (position (parse:stack-to-path (stack target-buffer))
                                             results

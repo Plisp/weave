@@ -100,7 +100,7 @@ construction, do not modify."))
    (hoverable :init nil :mutable t :type boolean)))
 
 (defrecord completion-state ()
-  ((anchor)
+  ((anchor) ; a node
    (candidates :type vector)
    (selection :init 0 :type (integer 0))))
 
