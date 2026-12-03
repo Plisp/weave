@@ -52,7 +52,7 @@
     (error "No ASDF source component owns ~a" target)))
 
 (defun in-package-form-p (ast)
-  (and (typep ast 'parse:macro-call) (eq 'in-package (parse:resolve (parse:op ast)))))
+  (and (typep ast 'parse:macro-call) (eq 'in-package (parse:resolve (op ast)))))
 
 (defun parse-source (source &key define-packages)
   "Parses all top-level forms in `source', applying package changes between reads.
@@ -70,7 +70,7 @@ If `define-packages' is true, also evaluates top-level defpackage forms."
         (when (or (in-package-form-p ast)
                   (and define-packages
                        (typep ast 'parse:macro-call)
-                       (eq (parse:resolve (parse:op ast)) 'defpackage)))
+                       (eq (parse:resolve (op ast)) 'defpackage)))
           (eval (read-from-string source t nil :start start)))
         (setf start end)))))
 

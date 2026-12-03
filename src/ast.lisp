@@ -221,7 +221,7 @@
   (:documentation "macro invocation or special operator"))
 
 (defrecord macro-call (irregular-form)
-  ((op :type symbol-ref)
+  ((op :type (or symbol-ref hole))
    (body :type list)
    ;; this is a cache
    (call-env :type env)
@@ -299,12 +299,13 @@ so a name test alone can't distinguish #:|.| from a dot."))
             (name object) (addr-str object))))
 
 (defmethod print-object ((object ref-list) stream)
-  (format stream "~a(~{~a~^ ~})"
-          (ecase (kind object)
-            (:list "^")
-            (:vector "#")
-            (:array (format nil "#~aA" (rank object))))
-          (elements object)))
+  (let ((maxlen 3))
+    (format stream "~a(~{~a~^ ~}~@[...~])"
+            (ecase (kind object)
+              (:list "^")
+              (:vector "#")
+              (:array (format nil "#~aA" (rank object))))
+            (subseq* (elements object) 0 maxlen) (< maxlen (length (elements object))))))
 
 (defmethod print-object ((object function-call) stream)
   (pprint-logical-block (stream (body object) :suffix "]")
@@ -316,17 +317,25 @@ so a name test alone can't distinguish #:|.| from a dot."))
       (print-object (pprint-pop) stream))))
 
 (defmethod print-object ((object macro-call) stream)
-  (pprint-logical-block (stream (loop for i from 0
-                                      for o in (body object)
-                                      collect (node-at (make-location
-                                                        :node object
-                                                        :id `(body ,i)))))
-    (write-string "mc[" stream)
-    (write (op object) :stream stream)
-    (loop
-      (pprint-exit-if-list-exhausted)
-      (write-char #\Space stream)
-      (print-object (pprint-pop) stream)))
+  (let ((counter 0)
+        (ellipsis t))
+    (pprint-logical-block (stream (loop for i from 0
+                                        for o in (body object)
+                                        collect (node-at (make-location
+                                                          :node object
+                                                          :id `(body ,i)))))
+      (write-string "mc[" stream)
+      (write (op object) :stream stream)
+      (loop
+        (pprint-exit-if-list-exhausted)
+        (write-char #\Space stream)
+        (let ((obj (pprint-pop)))
+          (if (> counter 10)
+              (when ellipsis
+                (write-string "..." stream)
+                (setf ellipsis nil))
+              (print-object obj stream))
+          (incf counter)))))
   (write-string "]" stream))
 
 ;;
@@ -1269,6 +1278,7 @@ destructuring patterns are denoted by t."
         ((member section '(&optional &aux)) '(&or var (var &optional init svar)))
         (t 'var))))
 
+  ;; editing example: commit 684334 parameter funcode -> recursive macro lambda contexts
   (defun lambda-list-place-pattern (lambda-list kind path)
     "Returns the pattern constraining the element at the indices `path' in `lambda-list',
 T where unconstrained."
@@ -1276,17 +1286,16 @@ T where unconstrained."
            (gen-pattern (lambda-list-section-pattern kind section)))
       (cond
         ;; (n)
-        ((null (rest path)) (if (and (eq kind :macro-lambda)
-                                     (null section))
-                                t
-                                gen-pattern))
+        ((null (rest path))
+         (if (and (eq kind :macro-lambda) (null section)) t gen-pattern))
         ((eq gen-pattern t)
          ;; macro-lambda destructuring part, recurse
          (lambda-list-place-pattern (gen-nth (car path) lambda-list) kind (rest path)))
         ;; (n i j)
-        (t (if-let (parent (lambda-list-element-pattern lambda-list kind (butlast path)))
-             (car (nth (lastcar path) (pattern-positions parent)))
-             t)))))
+        (t
+         (if-let (parent (lambda-list-element-pattern lambda-list kind (butlast path)))
+           (car (nth (lastcar path) (pattern-positions parent)))
+           t)))))
 
   (defun lambda-list-element (lambda-list path)
     (reduce (lambda (form index)
@@ -1310,19 +1319,19 @@ keep it well-formed?"
                (some (lambda (alternative)
                        (symbolp (car (first (pattern-positions alternative)))))
                      (compound-pattern-alternatives place))))
-       (cond
-         ((ref-find-kw element lambda-list-keywords) nil)
-         ((eq place t) t)
-         ;; no support for &optional/&key destructuring for now. Only eclector uses this
-         ((gen-list-p element) nil)
-         ((eq place 'specializer) t)
-         ;; (k :kw)
-         ((some (lambda (alternative)
-                  (consp (car (nth (lastcar path) (pattern-positions alternative)))))
-                (compound-pattern-alternatives
-                 (lambda-list-place-pattern (lambda-list code) kind (butlast path))))
-          t)
-         (t (wrappable)))))))
+        (cond
+          ((ref-find-kw element lambda-list-keywords) nil)
+          ((eq place t) t)
+          ;; no support for &optional/&key destructuring for now. Only eclector uses this
+          ((gen-list-p element) nil)
+          ((eq place 'specializer) t)
+          ;; (k :kw)
+          ((some (lambda (alternative)
+                   (consp (car (nth (lastcar path) (pattern-positions alternative)))))
+                 (compound-pattern-alternatives
+                  (lambda-list-place-pattern (lambda-list code) kind (butlast path))))
+           t)
+          (t (wrappable)))))))
 
 (defun sort-node (children)
   (if (every (lambda (child)

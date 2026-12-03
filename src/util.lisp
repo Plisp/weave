@@ -272,3 +272,13 @@ Returns the preceding parameters as a second value."
               #'<
               :key #'length))
       *package*))
+
+(defun reassoc (alist key new &key (test #'eql))
+  (if-let (pos (position key alist :key #'car :test test))
+    ;; i < pos until loop end, i refers to list index
+    (loop with prefix = ()
+          for rest on alist
+          for i from 0 below pos
+          do (push (car rest) prefix)
+          finally (return (revappend prefix (acons key new (cdr rest)))))
+    (acons key new alist)))

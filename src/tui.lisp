@@ -30,7 +30,13 @@
                 #:gen-tree-ref
                 #:hole
                 #:text
-                #:inlay)
+                #:inlay
+                #:body
+                #:decls
+                #:op
+                #:lambda-list
+                #:docstring
+                #:thing)
   (:local-nicknames (#:parse #:weave-parser)
                     (#:tui #:uncursed)
                     (#:tui-sys #:uncursed-sys)
@@ -132,8 +138,7 @@ construction, do not modify."))
            (list :stack stack))))
 
 (defrecord undo-state ()
-  ((ast)
-   (stack :type list))
+  ((stack :type list))
   (:representation :struct))
 
 (defun selection-anchor (selection)
@@ -242,7 +247,6 @@ construction, do not modify."))
    ;; screen coordinates
    (buffer-x :init 0 :mutable t :type (integer 0))
    (buffer-y :init 0 :mutable t :type (integer 0))
-   (ast :mutable t)
    (edit-loc :init nil :mutable t :type (or null location))
    (goal-col :init 1 :mutable t :type positive-fixnum)
    (completion-state :init nil :mutable t :type (or null completion-state))
@@ -257,8 +261,8 @@ construction, do not modify."))
 (defrecord buffer ()
   ((buffer-ui)
    (buffer-id :init (gensym "BUFFER-"))
-   (buffer-state :mutable t :type buffer-state)
-   (render-state :init (make-render-state) :mutable t :type render-state)
+   (buffer-state :type t)
+   (render-state :init (make-render-state) :type render-state)
    ;; (node . cols) -> indentation spec
    (indent-cache :init (make-hash-table :test #'equalp) :type hash-table))
   (:representation :class))
@@ -273,15 +277,25 @@ construction, do not modify."))
    (buffer-y :init 0 :mutable t :type (integer 0)))
   (:representation :class))
 
+(defrecord search-state (buffer-state)
+  ;; needed to move focus
+  ((search-buffer-id)
+   ;; ast for which we have results
+   (search-ast-cache :init nil :mutable t)
+   (search-target-ast-cache :init nil :mutable t)
+   (search-cursor :init nil :mutable t :type (or null (integer 0)))
+   (search-results :init nil :mutable t :type list))
+  (:representation :class))
+
 (defmethod floating ((state debug-state))
   t)
 
 (defmethod node-highlighters ((obj debug-state))
   nil)
 
-(defun fresh-buffer-state (state)
-  "Shallow copies the immutable slots of `state', removing expired hooks."
-  (let ((res (shallow-copy-record state)))
+(defun fresh-buffer-state (buffer-state)
+  "Shallow copies the immutable slots of `buffer-state', removing expired hooks."
+  (let ((res (shallow-copy-record buffer-state)))
     (when (node-highlighters res)
       (setf (node-highlighters res)
             (remove-if (lambda (thunk)
@@ -290,7 +304,7 @@ construction, do not modify."))
                        :key #'cdr)))
     res))
 
-(macrolet ((buffer-state-accessors (state readers &rest accessors)
+(macrolet ((def-buffer-state-accessors (state readers &rest accessors)
              `(progn
                 ,@(loop for name in (append readers accessors)
                         collect `(defmethod ,name ((buffer buffer))
@@ -298,11 +312,13 @@ construction, do not modify."))
                 ,@(loop for name in accessors
                         collect `(defmethod (setf ,name) (value (buffer buffer))
                                    (setf (,name (,state buffer)) value))))))
-  (buffer-state-accessors buffer-state
-   () floating buffer-package buffer-source buffer-x buffer-y ast edit-loc goal-col
-   completion-state debug-conditions debug-restarts history future stack goal-stacks
-   node-highlighters)
-  (buffer-state-accessors render-state
+  (def-buffer-state-accessors buffer-state
+   (search-buffer-id) floating buffer-package buffer-source buffer-x buffer-y edit-loc
+   goal-col completion-state debug-conditions debug-restarts history future stack
+   goal-stacks node-highlighters
+   ;; search-state
+   search-ast-cache search-target-ast-cache search-cursor search-results)
+  (def-buffer-state-accessors render-state
    (stage-cache redisplay-cache node-views) floating-rect buffer-view scroll-state
    rect-highlights))
 
@@ -324,6 +340,9 @@ construction, do not modify."))
 (defun focus (buffer)
   (car (stack buffer)))
 
+(defun ast (buffer)
+  (location-node (lastcar (stack buffer))))
+
 ;;; rendering helpers
 (defgeneric render-node (node stack context rect &key measuring &allow-other-keys)
   (:documentation "Drawn contents MUST fit within the provided `rect'.
@@ -337,8 +356,8 @@ Must NOT perform context side effects if `measuring'."))
 
 (defun ref-list-eval-p (location)
   (or ; toplevel
-   (and (listp (location-node location)) (integerp (location-id location)))
-   (eq 'parse:eval-form (locsort location))))
+    (and (listp (location-node location)) (integerp (location-id location)))
+    (eq 'parse:eval-form (locsort location))))
 
 (defun precompute-form-environments (location)
   "Visits a staged toplevel form once, associating its locations with lexical environments."
@@ -351,13 +370,13 @@ Must NOT perform context side effects if `measuring'."))
                       (table (environment-table node))
                       ;; body elements of ordinary forms share a scope
                       (scope-id (if (and (consp id)
-                                         (eq (car id) 'parse:body)
+                                         (eq (car id) 'body)
                                          (not (typep node 'parse:macro-call)))
-                                    '(parse:body 0)
+                                    '(body 0)
                                     id))
                       (env (if (or (member (locsort loc)
                                            '(parse:eval-form parse:function-code))
-                                   (eq (location-id loc) 'parse:decls))
+                                   (eq (location-id loc) 'decls))
                                (or (gethash scope-id table)
                                    (setf (gethash scope-id table)
                                          (parse:location-env node id outer)))
@@ -372,7 +391,7 @@ Must NOT perform context side effects if `measuring'."))
                                         (make-location :node node :id (append-id id i)))
                                     env)))
                    ((typep value 'parse:function-code)
-                    (dolist (slot '(parse:lambda-list parse:body parse:decls))
+                    (dolist (slot '(lambda-list body decls))
                       (visit (make-location :node value :id slot) env)))
                    (t
                     (dolist (slot
@@ -382,7 +401,7 @@ Must NOT perform context side effects if `measuring'."))
                                       (when (typep value
                                                    '(or parse:function-call
                                                      parse:macro-call))
-                                        '(parse:op)))))
+                                        '(op)))))
                       (when (slot-boundp value slot)
                         (visit (make-location :node value :id slot) env))))))))
       (visit location (parse:make-env)))))
@@ -432,7 +451,7 @@ Must NOT perform context side effects if `measuring'."))
                                  (or (parse:resolve parameter)
                                      (make-symbol (parse:name parameter))))
                                 (t nil)))
-                            (elements (parse:lambda-list code))))
+                            (elements (lambda-list code))))
                   t))
         (let ((symbol (if (symbolp name) name (parse:resolve name))))
           (values (when (and symbol (fboundp symbol))
@@ -550,9 +569,9 @@ Must NOT perform context side effects if `measuring'."))
         (values-list (cons combined (rest vals)))))))
 
 ;;; event handling
-(defvar *default-key-handlers* (make-hash-table :test #'equal))
+(defparameter *default-key-handlers* (make-hash-table :test #'equal))
 
-(defvar *global-key-handlers* (make-hash-table :test #'equal))
+(defparameter *global-key-handlers* (make-hash-table :test #'equal))
 
 (defun plain-body-location-p (location)
   "Whether `location' addresses a whole evaluated body, which is an invariant violation
@@ -626,7 +645,7 @@ since these aren't a proper location."
     (global-key-handler view event buffer node location)))
 
 (defun fname (node)
-  (parse:name (parse:op node)))
+  (parse:name (op node)))
 
 ;; note: assumes length 1 symbol mapping for <= and >=
 (defvar *arb-arity-binops* #(/ * + - < > <= >= = /=))
@@ -707,12 +726,12 @@ since these aren't a proper location."
 (defun symbol-ref-text (node package &optional use-mappings)
   (cond
     ((typep node 'parse:reader-marker)
-     (or (assoc-value *reader-punctuation* (parse:resolve node))
+     (or (cdr (assoc (parse:resolve node) *reader-punctuation*))
          (string (parse:name node))))
     ((and use-mappings
           (null (parse::input-prefix node))
-          (assoc-value *symbol-mappings* node :test #'parse:string-and-package=))
-     (string (assoc-value *symbol-mappings* node :test #'parse:string-and-package=)))
+          (cdr (assoc node *symbol-mappings* :test #'parse:string-and-package=)))
+     (string (cdr (assoc node *symbol-mappings* :test #'parse:string-and-package=))))
     (t
      (string-downcase ; relies on concatenate nil behavior
       (concatenate 'string (symbol-ref-prefix node package) (parse:name node))))))
@@ -736,9 +755,9 @@ since these aren't a proper location."
 (defun render-symbol-space (op loc stack context rect measuring &optional reader-marker?)
   "Renders the string designator `op' under `loc', with a space after it
 unless specified in *reader-punctuation*."
-  (let* ((text (if-let (exp (and reader-marker? (assoc-value *reader-punctuation* op)))
+  (let* ((text (if-let (exp (and reader-marker? (cdr (assoc op *reader-punctuation*))))
                  (string exp)
-                 (if-let (exp (assoc-value *symbol-mappings* op))
+                 (if-let (exp (cdr (assoc op *symbol-mappings*)))
                    (format nil "~(~a~) " exp)
                    (format nil "~(~a~) " op))))
          (focused (location= loc (focus context)))
@@ -1223,7 +1242,7 @@ including quotes."
 ;;   - higher arity duplicated op views break invariant: always a single focused view
 (defun function-keyword-start (node stack buffer)
   "Returns the positional argument count before &key, or NIL if not present."
-  (let ((op (parse:op node)))
+  (let ((op (op node)))
     (when (typep op 'parse:symbol-ref)
       (lambda-list-section-start (function-signature op stack buffer) '(&key)))))
 
@@ -1234,11 +1253,11 @@ including quotes."
 (defun function-call-indentation-uncached (node stack context rect)
   "All on same line if possible, otherwise one argument on first line and
 rest indented by 1, keeping keywords in pairs."
-  (let* ((name-rect (measure-node (parse:op node)
-                     (cons (make-location :node node :id 'parse:op) stack) context rect))
+  (let* ((name-rect (measure-node (op node)
+                     (cons (make-location :node node :id 'op) stack) context rect))
          (rect-limit (max 1
                           (min (- *column-limit* (tui:rect-x rect)) (tui:rect-cols rect))))
-         (arguments (parse:body node))
+         (arguments (body node))
          (bound (tui:copy-rect rect :y 0 :cols rect-limit))
          (arg1-bound (tui:copy-rect rect
                                     :y 0
@@ -1251,7 +1270,7 @@ rest indented by 1, keeping keywords in pairs."
                        collect (tui:rect-cols (measure-node arg
                                                (cons (make-location
                                                       :node node
-                                                      :id (list 'parse:body index))
+                                                      :id (list 'body index))
                                                      stack)
                                                context bound))))
          ;; TODO changes to function bindings should invalidate cache of children
@@ -1280,7 +1299,7 @@ rest indented by 1, keeping keywords in pairs."
         ((or (null keyword-start) (>= keyword-start (length widths)))
          (if-let (arg1 (first arguments))
            (let ((cols (tui:rect-cols (measure-node arg1
-                                       (cons (make-location :node node :id '(parse:body 0))
+                                       (cons (make-location :node node :id '(body 0))
                                              stack)
                                        context arg1-bound))))
              (if (<= (+ (tui:rect-cols name-rect) 1 cols) rect-limit)
@@ -1292,24 +1311,23 @@ rest indented by 1, keeping keywords in pairs."
                (append (greedy (subseq widths 0 keyword-start)) '((1 . 2)))))))))
 
 (defmethod render-node ((node parse:function-call) stack context rect &key measuring)
-  (trivia:match (and (= 2 (length (parse:body node))) (is-binop-call node))
+  (trivia:match (and (= 2 (length (body node))) (is-binop-call node))
     ;; note this case must go first since division is a binop
     ('/
      (let* ((location (car stack))
-            (arg1-view (render-node (first (parse:body node))
-                        (cons (make-location :node node :id '(parse:body 0)) stack) context
-                        rect
+            (arg1-view (render-node (first (body node))
+                        (cons (make-location :node node :id '(body 0)) stack) context rect
                         :measuring measuring))
             (arg1-rect (tui:rect arg1-view))
-            (arg2-view (render-node (second (parse:body node))
-                        (cons (make-location :node node :id '(parse:body 1)) stack) context
+            (arg2-view (render-node (second (body node))
+                        (cons (make-location :node node :id '(body 1)) stack) context
                         (tui:clamp-rect
                          (tui:copy-rect rect :y (1+ (tui:rect-y2 arg1-rect)))
                          rect)
                         :measuring measuring))
             (arg2-rect (tui:rect arg2-view))
             (width (1+ (max (tui:rect-cols arg1-rect) (tui:rect-cols arg2-rect))))
-            (div-loc (make-location :node node :id 'parse:op))
+            (div-loc (make-location :node node :id 'op))
             (line-view (make-instance 'ast-view
                         :location div-loc
                         :hoverable t
@@ -1319,10 +1337,10 @@ rest indented by 1, keeping keywords in pairs."
                                               :cols width
                                               :y (tui:rect-y2 arg1-rect))
                                rect)
-                        :key-handler (make-key-handler (parse:op node) div-loc)
+                        :key-handler (make-key-handler (op node) div-loc)
                         :focused (location= div-loc (focus context)))))
        (unless measuring
-         (setf (gethash (parse:op node) (node-views context)) line-view)
+         (setf (gethash (op node) (node-views context)) line-view)
          (when (and (location= div-loc (focus context)))
            (setf (gethash :focus-rect (redisplay-cache context)) (tui:rect line-view))))
        (setf (view-stack line-view) (cons div-loc stack))
@@ -1347,33 +1365,31 @@ rest indented by 1, keeping keywords in pairs."
                 (or (> (binop-precedence op) (binop-precedence arg-op))
                     (and (eq op '-) (member arg-op '(+ -)))))))
        (let* ((location (car stack))
-              (arg1 (first (parse:body node)))
+              (arg1 (first (body node)))
               (arg1-bracketed (is-bracketed arg1))
               (arg1-view (if arg1-bracketed
                              (render-node arg1
-                              (cons (make-location :node node :id '(parse:body 0)) stack)
-                              context
+                              (cons (make-location :node node :id '(body 0)) stack) context
                               (tui:clamp-rect
                                (tui:copy-rect rect :x (1+ (tui:rect-x rect)))
                                rect)
                               :measuring measuring)
                              (render-node arg1
-                              (cons (make-location :node node :id '(parse:body 0)) stack)
-                              context rect
+                              (cons (make-location :node node :id '(body 0)) stack) context
+                              rect
                               :measuring measuring)))
               (arg1-rect (tui:rect arg1-view))
-              (op-view (render-node (parse:op node)
-                        (cons (make-location :node node :id 'parse:op) stack) context
+              (op-view (render-node (op node)
+                        (cons (make-location :node node :id 'op) stack) context
                         (tui:clamp-rect
                          (tui:copy-rect rect :x (1+ (tui:rect-x2 arg1-rect)))
                          rect)
                         :measuring measuring))
               (op-rect (tui:rect op-view))
-              (arg2 (second (parse:body node)))
+              (arg2 (second (body node)))
               (arg2-bracketed (is-bracketed arg2))
               (arg2-view (render-node arg2
-                          (cons (make-location :node node :id '(parse:body 1)) stack)
-                          context
+                          (cons (make-location :node node :id '(body 1)) stack) context
                           (tui:clamp-rect
                            (tui:copy-rect rect :x (1+ (tui:rect-x2 op-rect)))
                            rect)
@@ -1432,12 +1448,12 @@ rest indented by 1, keeping keywords in pairs."
           :focused (location= location (focus context))))))
     (_
      (let* ((location (car stack))
-            (render (render-elements (cons (parse:op node) (parse:body node))
+            (render (render-elements (cons (op node) (body node))
                      (function-call-indentation node stack context rect)
                      (lambda (index)
                        (if (zerop index)
-                           (make-location :node node :id 'parse:op)
-                           (make-location :node node :id (list 'parse:body (1- index)))))
+                           (make-location :node node :id 'op)
+                           (make-location :node node :id (list 'body (1- index)))))
                      stack context rect (list :measuring measuring)))
             (real-rect (tui:rect render)))
        (make-instance 'ast-view
@@ -1478,7 +1494,7 @@ rest indented by 1, keeping keywords in pairs."
 
 (defun setf-indentation (node stack context rect)
   "Keeps place/value pairs together unless their combined width exceeds the limit."
-  (let* ((indent (1+ (length (symbol-ref-text (parse:op node) (buffer-package context)))))
+  (let* ((indent (1+ (length (symbol-ref-text (op node) (buffer-package context)))))
          (available (max 0
                          (min (tui:rect-cols rect) (- *column-limit* (tui:rect-x rect)))))
          (bounds (tui:copy-rect rect
@@ -1489,15 +1505,13 @@ rest indented by 1, keeping keywords in pairs."
     (labels ((width (form index)
                (let* ((parsed (or (gethash form (parse:subforms node)) form))
                       (measured (measure-node parsed
-                                 (cons (make-location
-                                        :node node
-                                        :id (list 'parse:body index))
+                                 (cons (make-location :node node :id (list 'body index))
                                        stack)
                                  context bounds :delimited t :transform
                                  (lambda (elt)
                                    (or (gethash elt (parse:subforms node)) elt)))))
                  (tui:rect-cols measured))))
-      (loop for tail on (parse:body node) by #'cddr
+      (loop for tail on (body node) by #'cddr
             for index from 0 by 2
             for firstp = (zerop index)
             for count = (if firstp 2 1)
@@ -1514,17 +1528,17 @@ rest indented by 1, keeping keywords in pairs."
 
 (defmethod render-node ((node parse:macro-call) stack context rect &key measuring)
   (let* ((location (car stack))
-         (elements (cons (parse:op node) (parse:body node)))
+         (elements (cons (op node) (body node)))
          (locate (lambda (index)
                    (make-location
                     :node node
-                    :id (if (zerop index) 'parse:op (list 'parse:body (1- index))))))
+                    :id (if (zerop index) 'op (list 'body (1- index))))))
          (keys `(:delimited t :transform
                             ,(lambda (elt)
                                (or (gethash elt (parse:subforms node)) elt))))
          (rule (indent:indent-rule elements))
          (spec (cond
-                 ((eq (parse:resolve (parse:op node)) 'setf)
+                 ((eq (parse:resolve (op node)) 'setf)
                   (setf-indentation node stack context rect))
                  ((compact-layout-p elements rule locate stack context rect keys)
                   *horizontal*)
@@ -1536,7 +1550,7 @@ rest indented by 1, keeping keywords in pairs."
                               `((0 . ,(- header index))))
                             '((1 . 1)))))
                  ((getf rule :header) `((0 . ,(1+ (getf rule :header))) (1 . 1)))
-                 (t (macro-call-indentation (parse:op node) (buffer-package context)))))
+                 (t (macro-call-indentation (op node) (buffer-package context)))))
          (view (render-elements elements
                 spec locate stack context rect
                 (list* :measuring measuring :layout-rule rule keys))))
@@ -1551,11 +1565,10 @@ rest indented by 1, keeping keywords in pairs."
 (defmethod render-node ((node parse:quasiquote-form) stack context rect &key measuring)
   (let* ((location (car stack))
          (op-view (render-symbol-space 'eclector.reader:quasiquote
-                   (make-location :node node :id 'parse:op) stack context rect measuring
-                   t))
+                   (make-location :node node :id 'op) stack context rect measuring t))
          (op-rect (tui:rect op-view))
-         (view (render-node (parse:thing node)
-                (cons (make-location :node node :id 'parse:thing) stack) context
+         (view (render-node (thing node)
+                (cons (make-location :node node :id 'thing) stack) context
                 (tui:clamp-rect (tui:copy-rect rect :x (tui:rect-x2 op-rect)) rect)
                 :measuring measuring
                 :delimited t
@@ -1616,11 +1629,11 @@ pairs building new elements of &rest and &body slots."))
   (:method ((node parse:ratio-literal))
     '(parse:numerator-node parse:denominator-node))
   (:method ((node parse:function-call))
-    '(parse:op parse:body))
+    '(op body))
   (:method ((node parse:macro-call))
-    '(parse:op parse:body))
+    '(op body))
   (:method ((node parse:function-code))
-    '(parse:lambda-list parse:docstring parse:decls parse:body))
+    '(lambda-list docstring decls body))
   (:documentation "The slots of `node' in reading order."))
 
 (defun slot-end-position (node slot)
@@ -1685,7 +1698,7 @@ pairs building new elements of &rest and &body slots."))
   (when (and (typep node '(or parse:let-form parse:let*-form)) (eq slot 'parse:vars))
     (return-from slot-render-keys
      (list :indent *vertical* :delimited :shallow :layout-rule
-           (indent::child-rule (indent:indent-rule (list (parse:op node))) 1))))
+           (indent::child-rule (indent:indent-rule (list (op node))) 1))))
   (case (cdr (assoc slot (parse:form-slot-kinds (type-of node))))
     (parse::&tree '(:delimited t))
     (parse::&declarations (list :indent *vertical* :delimited t))
@@ -1696,7 +1709,7 @@ pairs building new elements of &rest and &body slots."))
   (tui:with-horizontal (rect)
     (tui:place (rect)
       (render-literal-line "(" stack context rect))
-    (dolist (slot '(parse:setf-op parse:op))
+    (dolist (slot '(parse:setf-op op))
       (unless (eq slot 'parse:setf-op)
         (tui:pad 1))
       (tui:place (rect)
@@ -1716,11 +1729,11 @@ pairs building new elements of &rest and &body slots."))
               :measuring measuring
               :indent spec
               (slot-render-keys node slot))))
-    ((eq item 'parse:op)
-     (render-symbol-space (parse:resolve (parse:op node))
-      (make-location :node node :id 'parse:op) stack context rect measuring
-      (parse:reader-marker-p (parse:op node))))
-    ((and (eq item 'parse:op)
+    ((eq item 'op)
+     (render-symbol-space (parse:resolve (op node))
+      (make-location :node node :id 'op) stack context rect measuring
+      (parse:reader-marker-p (op node))))
+    ((and (eq item 'op)
           (typep node '(or parse:defun-form parse:defmethod-form))
           (slot-boundp node 'parse:setf-op))
      (render-setf-function-name node stack context rect measuring))
@@ -1798,17 +1811,15 @@ ASSUMES we never focus a plain list body."
                                              (lambda ()
                                                ,template)))))))
 
-(deflayout parse:let*-form ()
-  ((parse:vars . (ref-list (hole) (hole))) (parse:body . (hole)))
-  (parse:op parse:vars)
-  (1 parse:decls)
-  (1 parse:body))
+(deflayout parse:let*-form () ((parse:vars . (ref-list (hole) (hole))) (body . (hole)))
+  (op parse:vars)
+  (1 decls)
+  (1 body))
 
-(deflayout parse:let-form ()
-  ((parse:vars . (ref-list (hole) (hole))) (parse:body . (hole)))
-  (parse:op parse:vars)
-  (1 parse:decls)
-  (1 parse:body))
+(deflayout parse:let-form () ((parse:vars . (ref-list (hole) (hole))) (body . (hole)))
+  (op parse:vars)
+  (1 decls)
+  (1 body))
 
 (deflayout parse:flet-form ()
   ((parse:funs . (ref-list (hole)
@@ -1816,10 +1827,10 @@ ASSUMES we never focus a plain list body."
                             :lambda-list-kind :lambda
                             :lambda-list (ref-list)
                             :body (list (hole)))))
-   (parse:body . (hole)))
-  (parse:op parse:funs)
-  (1 parse:decls)
-  (1 parse:body))
+   (body . (hole)))
+  (op parse:funs)
+  (1 decls)
+  (1 body))
 
 (deflayout parse:labels-form ()
   ((parse:funs . (ref-list (hole)
@@ -1827,10 +1838,10 @@ ASSUMES we never focus a plain list body."
                             :lambda-list-kind :lambda
                             :lambda-list (ref-list)
                             :body (list (hole)))))
-   (parse:body . (hole)))
-  (parse:op parse:funs)
-  (1 parse:decls)
-  (1 parse:body))
+   (body . (hole)))
+  (op parse:funs)
+  (1 decls)
+  (1 body))
 
 (deflayout parse:macrolet-form ()
   ((parse:macro-defs
@@ -1839,101 +1850,101 @@ ASSUMES we never focus a plain list body."
                  :lambda-list-kind :macro-lambda
                  :lambda-list (ref-list)
                  :body (list (hole)))))
-   (parse:body . (hole)))
-  (parse:op parse:macro-defs)
-  (1 parse:decls)
-  (1 parse:body))
+   (body . (hole)))
+  (op parse:macro-defs)
+  (1 decls)
+  (1 body))
 
 (deflayout parse:symbol-macrolet-form ()
-  ((parse:macro-code . (ref-list (hole) (hole))) (parse:body . (hole)))
-  (parse:op parse:macro-code)
-  (1 parse:decls)
-  (1 parse:body))
+  ((parse:macro-code . (ref-list (hole) (hole))) (body . (hole)))
+  (op parse:macro-code)
+  (1 decls)
+  (1 body))
 
-(deflayout parse:block-form () ((parse:body . (hole)))
-  (parse:op parse:name)
-  (1 parse:body))
+(deflayout parse:block-form () ((body . (hole)))
+  (op parse:name)
+  (1 body))
 
-(deflayout parse:catch-form () ((parse:body . (hole)))
-  (parse:op parse:tag)
-  (1 parse:body))
+(deflayout parse:catch-form () ((body . (hole)))
+  (op parse:tag)
+  (1 body))
 
 (deflayout parse:throw-form () ()
-  (parse:op parse:tag 1 parse:result))
+  (op parse:tag 1 parse:result))
 
 (deflayout parse:return-from-form () ((parse:value . (hole)))
-  (parse:op parse:name 1 parse:value))
+  (op parse:name 1 parse:value))
 
 (deflayout parse:if-form () ()
-  (parse:op parse:test)
+  (op parse:test)
   (3 parse:then)
   (3 parse:else))
 
 (deflayout parse:setq-form () ((parse:forms . (hole)))
-  (parse:op (parse:forms ((0 . 2)))))
+  (op (parse:forms ((0 . 2)))))
 
 (deflayout parse:progn-form () ((parse:forms . (hole)))
-  parse:op
+  op
   (1 parse:forms))
 
-(deflayout parse:tagbody-form () ((parse:body . (hole)))
-  parse:op
-  (1 parse:body))
+(deflayout parse:tagbody-form () ((body . (hole)))
+  op
+  (1 body))
 
 (deflayout parse:go-form () ()
-  (parse:op parse:tag))
+  (op parse:tag))
 
 (deflayout parse:the-form () ()
-  (parse:op parse:type-specifier 1 parse:form))
+  (op parse:type-specifier 1 parse:form))
 
 (deflayout parse:unwind-protect-form () ((parse:cleanup . (hole)))
-  (parse:op)
+  (op)
   (3 parse:protected)
   (1 parse:cleanup))
 
-(deflayout parse:multiple-value-prog1-form () ((parse:body . (hole)))
-  (parse:op parse:values-form)
-  (1 parse:body))
+(deflayout parse:multiple-value-prog1-form () ((body . (hole)))
+  (op parse:values-form)
+  (1 body))
 
-(deflayout parse:multiple-value-call-form () ((parse:body . (hole)))
-  (parse:op parse:fun 1 parse:arg 1 parse:body))
+(deflayout parse:multiple-value-call-form () ((body . (hole)))
+  (op parse:fun 1 parse:arg 1 body))
 
-(deflayout parse:progv-form () ((parse:body . (hole)))
-  (parse:op parse:var-list 1 parse:val-list)
-  (1 parse:body))
+(deflayout parse:progv-form () ((body . (hole)))
+  (op parse:var-list 1 parse:val-list)
+  (1 body))
 
-(deflayout parse:locally-form () ((parse:body . (hole)))
-  parse:op
-  (1 parse:decls)
-  (1 parse:body))
+(deflayout parse:locally-form () ((body . (hole)))
+  op
+  (1 decls)
+  (1 body))
 
-(deflayout parse:eval-when-form () ((parse:body . (hole)))
-  (parse:op parse:situations)
-  (1 parse:body))
+(deflayout parse:eval-when-form () ((body . (hole)))
+  (op parse:situations)
+  (1 body))
 
 (deflayout parse:load-time-value-form () ()
-  (parse:op parse:form 1 parse:read-only-p))
+  (op parse:form 1 parse:read-only-p))
 
 (deflayout parse:function-form () ()
-  (parse:op parse:fun-designator))
+  (op parse:fun-designator))
 
 (deflayout parse:quote-form () ()
-  (parse:op parse:thing))
+  (op thing))
 
 (deflayout parse:defmacro-form () ()
-  (parse:op parse:name)
+  (op parse:name)
   (1 parse:macro-code))
 
 (deflayout parse:defun-form () ()
-  (parse:op parse:name)
+  (op parse:name)
   (1 parse:fun-code))
 
 (deflayout parse:defmethod-form () ()
-  (parse:op parse:name 1 parse:qualifiers)
+  (op parse:name 1 parse:qualifiers)
   (1 parse:fun-code))
 
 (deflayout parse:lambda-form () ()
-  (parse:op parse:fun-code))
+  (op parse:fun-code))
 
 ;; override for nonempty lambda list
 (setf (gethash 'lambda *default-expansions*)
@@ -1948,18 +1959,17 @@ ASSUMES we never focus a plain list body."
 ;;; defmethod/lambda/flet/labels), including declarations.
 (defmethod render-node ((node parse:function-code) stack context rect &key measuring)
   (let* ((location (car stack))
-         (lambda-list-view (render-node (parse:lambda-list node)
-                            (cons (make-location :node node :id 'parse:lambda-list) stack)
+         (lambda-list-view (render-node (lambda-list node)
+                            (cons (make-location :node node :id 'lambda-list) stack)
                             context rect
                             :measuring measuring
                             :delimited t
                             :indent *horizontal*))
          (ll-rect (tui:rect lambda-list-view))
-         (docstring (parse:docstring node))
+         (docstring (docstring node))
          (docstring-view (when docstring
                            (render-node docstring
-                            (cons (make-location :node node :id 'parse:docstring) stack)
-                            context
+                            (cons (make-location :node node :id 'docstring) stack) context
                             (tui:clamp-rect
                              (tui:copy-rect rect
                                             :x (tui:rect-x rect)
@@ -1969,10 +1979,9 @@ ASSUMES we never focus a plain list body."
          (declarations-y (if docstring-view
                              (tui:rect-y2 (tui:rect docstring-view))
                              (tui:rect-y2 ll-rect)))
-         (declarations-view (when (parse:decls node)
-                              (render-node (parse:decls node)
-                               (cons (make-location :node node :id 'parse:decls) stack)
-                               context
+         (declarations-view (when (decls node)
+                              (render-node (decls node)
+                               (cons (make-location :node node :id 'decls) stack) context
                                (tui:clamp-rect (tui:copy-rect rect :y declarations-y) rect)
                                :measuring measuring
                                :indent *vertical*
@@ -1980,9 +1989,9 @@ ASSUMES we never focus a plain list body."
          (body-y (if declarations-view
                      (tui:rect-y2 (tui:rect declarations-view))
                      declarations-y))
-         (body-view (render-elements (parse:body node)
-                     *vertical* (list-locator (make-location :node node :id 'parse:body))
-                     stack context
+         (body-view (render-elements (body node)
+                     *vertical* (list-locator (make-location :node node :id 'body)) stack
+                     context
                      (tui:clamp-rect (tui:copy-rect rect :x (tui:rect-x rect) :y body-y)
                       rect)
                      (list :measuring measuring)))
@@ -2207,8 +2216,10 @@ note: the returned view includes unseen forms not clipped to `buffer-rect'."
                :segments segments
                :viewport viewport))
         ;; edit: split up setf
-        (push (cons (gethash :focus-rect (redisplay-cache buffer)) #xb58900)
-              (rect-highlights buffer))
+        (let ((focus-rect (gethash :focus-rect (redisplay-cache buffer))))
+          (assert focus-rect () "focus ~a was not rendered"
+            (focus buffer))
+          (push (cons focus-rect #xb58900) (rect-highlights buffer)))
         (setf (gethash forms (node-views buffer)) root)
         root))))
 
@@ -2498,7 +2509,8 @@ as `viewport'."
     (draw-buffer working (buffer-state working))
     ;; old version can be used recursively by debugging. This write is skipped
     ;; on return by uncursed throwing to tui::next-redisplay
-    (setf (render-state buffer) (render-state working))))
+    ;; edit: (accessor o) -> (slot-value accessor 'o), a little awkward
+    (setf (slot-value buffer 'render-state) (slot-value working 'render-state))))
 
 (defmethod tui:render :around ((ui ui))
   ;; a recursive redisplay needs to own its scratch space
@@ -2806,7 +2818,7 @@ as `viewport'."
       (when (= revision (revision ui))
         (loop for buffer in (buffers ui)
               for copy in copies
-              do (setf (buffer-state buffer) (buffer-state copy)))
+              do (setf (slot-value buffer 'buffer-state) (slot-value copy 'buffer-state)))
         (setf (buffers ui)
               (append (remove-if (lambda (buffer)
                                    (member (buffer-id buffer) (closed-buffers effects)))

@@ -106,7 +106,7 @@
                  (parse:location-sort (location-node location)
                   (append-id (parent-id id) 0)))
              (and (typep (location-node location) 'parse:macro-call)
-                  (not (eq (location-id location) 'parse:op)))))))
+                  (not (eq (location-id location) 'op)))))))
 
 (defun zipper-target-p (location)
   "Can a zipper top out at `location'?"
