@@ -1143,20 +1143,13 @@ A package prefix on `node' restricts candidates to that package and visibility."
            (prefix (symbol-ref-prefix node (buffer-package buffer)))
            (home (if prefix (parse:home-package node) (buffer-package buffer)))
            (c (tui-sys:event-kind event)))
-      (labels ((resolve-package-name (name)
-                 (or (cdr (assoc name
-                                 (slynk-backend:package-local-nicknames
-                                  (buffer-package buffer))
-                                 :test #'string-equal))
-                     (let ((name (string-trim '(#\:) name)))
-                       (if (emptyp name) (find-package "KEYWORD") (find-package name)))
-                     home))
-               (replace-ref (name home prefix &optional (refilter t))
+      (labels ((replace-ref (name home prefix &optional (refilter t))
                  (declare (ignore home))
                  (let ((new (make-instance 'parse:symbol-ref
                              :name name
                              :home-package (reresolve-package name
-                                            (resolve-package-name prefix))
+                                            (parse:resolve-package-name prefix
+                                             (buffer-package buffer)))
                              :input-prefix prefix)))
                    (swap-node location new buffer)
                    (setf (completion-state buffer)
@@ -1174,7 +1167,7 @@ A package prefix on `node' restricts candidates to that package and visibility."
                     (let* ((stack (stack buffer))
                            (path (parse:stack-to-path stack))
                            (newstack (handler-case (parse:rename-binder (parse:root stack)
-                                                    path new-name)
+                                                    path new-name home)
                                        (parse:rename-error (e)
                                          (let* ((color #xdc322f)
                                                 (node (parse:rename-error-node e))
@@ -1232,7 +1225,7 @@ A package prefix on `node' restricts candidates to that package and visibility."
           ((char= c #\:)
            (cond
              ((null prefix)
-              (let ((package (resolve-package-name name)))
+              (let ((package (parse:resolve-package-name name (buffer-package buffer))))
                 (when package
                   (replace-ref "" package (strcat name ":")))))
              ((and (zerop (length name)) (not (ends-with-subseq "::" prefix)))

@@ -727,8 +727,7 @@ since these aren't a proper location."
 (defun symbol-ref-text (node package &optional use-mappings)
   (cond
     ((typep node 'parse:reader-marker)
-     (or (cdr (assoc (parse:resolve node) *reader-punctuation*))
-         (string (name node))))
+     (or (cdr (assoc (parse:resolve node) *reader-punctuation*)) (string (name node))))
     ((and use-mappings
           (null (parse::input-prefix node))
           (cdr (assoc node *symbol-mappings* :test #'parse:string-and-package=)))

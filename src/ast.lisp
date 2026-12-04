@@ -44,6 +44,7 @@
            #:symbol-ref
            #:home-package
            #:symbol-ref=
+           #:resolve-package-name
            #:symbol-reify
            #:eval-form
            #:binder
@@ -177,6 +178,13 @@
 (defun string-and-package= (node sym)
   "Suitable as a comparison predicate between symbol-ref, symbol"
   (and (string= (name node) sym) (eq (home-package node) (symbol-package sym))))
+
+(defun resolve-package-name (name home)
+  (let ((name (string-trim '(#\:) name)))
+    (or (cdr (assoc name (slynk-backend:package-local-nicknames home)
+                    :test #'string-equal))
+        (if (emptyp name) (find-package "KEYWORD") (find-package name))
+        home)))
 
 (defrecord hole ()
   ((inlay :init "hole" :mutable t :type simple-string)
@@ -3151,6 +3159,7 @@ Any binding forces a symbol match.
 
 (defform (defun &or (name &lambda fun-code)
            ((setf-op name) &lambda fun-code))
+
          :binds ((fun-code :block name)))
 
 (defmethod location-env ((node defun-form) id outer-env)

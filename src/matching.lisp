@@ -242,9 +242,9 @@ the value at `loc', but retaining the current focus. Returns the new stack and r
     (rebuild (cons loc (cdr stack)) (funcall updater (node-at loc)) (list))))
 
 ;; watch out for semantic bug: confusing stacks and paths
-(defun rename-binder (form old-path new-name &optional package)
-  "assumes old-path is nonempty. `package' is a fallback for holes, otherwise
-it must be the `new-name's resolved package relative to the binder."
+(defun rename-binder (form old-path new-name &optional home)
+  "assumes old-path is nonempty. `home' is a fallback package for holes and failed
+resolution, otherwise it must be the `new-name's resolved home relative to the binder."
   (flet ((refuse (reason node)
            (error 'rename-error :reason reason :node node)))
     (let (stack
@@ -265,8 +265,9 @@ it must be the `new-name's resolved package relative to the binder."
               (copy-anchors binder
                (make-instance 'symbol-ref
                 :home-package (if (hole-p binder)
-                                  (or package (error "must provide package for holes"))
-                                  (reresolve-package new-name (home-package binder)))
+                                  (or home (error "must provide home for holes"))
+                                  (reresolve-package new-name
+                                   (resolve-package-name (input-prefix binder) home)))
                 :name new-name))))
       ;; env is right outside the binding form at stack[0].node
       ;; stack[0].node is the binding form containing binder
@@ -350,7 +351,8 @@ it must be the `new-name's resolved package relative to the binder."
                      (lambda (s)
                        (copy-anchors s
                         (make-instance 'symbol-ref
-                         :home-package (reresolve-package new-name (home-package s))
+                         :home-package (reresolve-package new-name
+                                        (resolve-package-name (input-prefix s) home))
                          :name new-name)))
                      stack))))
           ;; replace binder
