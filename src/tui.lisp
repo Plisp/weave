@@ -34,6 +34,7 @@
                 #:body
                 #:decls
                 #:op
+                #:name
                 #:lambda-list
                 #:docstring
                 #:thing)
@@ -449,7 +450,7 @@ Must NOT perform context side effects if `measuring'."))
                               (typecase parameter
                                 (parse:symbol-ref
                                  (or (parse:resolve parameter)
-                                     (make-symbol (parse:name parameter))))
+                                     (make-symbol (name parameter))))
                                 (t nil)))
                             (elements (lambda-list code))))
                   t))
@@ -617,7 +618,7 @@ since these aren't a proper location."
   (when-let (completion (completion-state buffer))
     (setf (completion-state buffer)
           (when (eq (node-at (focus buffer)) (anchor completion))
-            (let* ((name (parse:name (anchor completion)))
+            (let* ((name (name (anchor completion)))
                    (valid (delete-if-not
                            (lambda (s)
                              (completion-match-p name s))
@@ -645,7 +646,7 @@ since these aren't a proper location."
     (global-key-handler view event buffer node location)))
 
 (defun fname (node)
-  (parse:name (op node)))
+  (name (op node)))
 
 ;; note: assumes length 1 symbol mapping for <= and >=
 (defvar *arb-arity-binops* #(/ * + - < > <= >= = /=))
@@ -699,7 +700,7 @@ since these aren't a proper location."
 
 (defun symbol-ref-prefix (node package)
   "The package prefix displayed for `node' in `package' or NIL when unqualified."
-  (let ((name (parse:name node))
+  (let ((name (name node))
         (home (parse:home-package node)))
     (cond
       ((parse::input-prefix node) (parse::input-prefix node))
@@ -727,14 +728,14 @@ since these aren't a proper location."
   (cond
     ((typep node 'parse:reader-marker)
      (or (cdr (assoc (parse:resolve node) *reader-punctuation*))
-         (string (parse:name node))))
+         (string (name node))))
     ((and use-mappings
           (null (parse::input-prefix node))
           (cdr (assoc node *symbol-mappings* :test #'parse:string-and-package=)))
      (string (cdr (assoc node *symbol-mappings* :test #'parse:string-and-package=))))
     (t
      (string-downcase ; relies on concatenate nil behavior
-      (concatenate 'string (symbol-ref-prefix node package) (parse:name node))))))
+      (concatenate 'string (symbol-ref-prefix node package) (name node))))))
 
 (defmethod render-node ((node parse:symbol-ref) stack context rect &key)
   (let* ((location (car stack))
@@ -1709,7 +1710,7 @@ pairs building new elements of &rest and &body slots."))
   (tui:with-horizontal (rect)
     (tui:place (rect)
       (render-literal-line "(" stack context rect))
-    (dolist (slot '(parse:setf-op op))
+    (dolist (slot '(parse:setf-op name))
       (unless (eq slot 'parse:setf-op)
         (tui:pad 1))
       (tui:place (rect)
@@ -1729,7 +1730,7 @@ pairs building new elements of &rest and &body slots."))
               :measuring measuring
               :indent spec
               (slot-render-keys node slot))))
-    ((and (eq item 'op)
+    ((and (eq item 'name)
           (typep node '(or parse:defun-form parse:defmethod-form))
           (slot-boundp node 'parse:setf-op))
      (render-setf-function-name node stack context rect measuring))
@@ -1862,7 +1863,7 @@ ASSUMES we never focus a plain list body."
   (1 body))
 
 (deflayout parse:block-form () ((body . (hole)))
-  (op parse:name)
+  (op name)
   (1 body))
 
 (deflayout parse:catch-form () ((body . (hole)))
@@ -1873,7 +1874,7 @@ ASSUMES we never focus a plain list body."
   (op parse:tag 1 parse:result))
 
 (deflayout parse:return-from-form () ((parse:value . (hole)))
-  (op parse:name 1 parse:value))
+  (op name 1 parse:value))
 
 (deflayout parse:if-form () ()
   (op parse:test)
@@ -1932,15 +1933,15 @@ ASSUMES we never focus a plain list body."
   (op thing))
 
 (deflayout parse:defmacro-form () ()
-  (op parse:name)
+  (op name)
   (1 parse:macro-code))
 
 (deflayout parse:defun-form () ()
-  (op parse:name)
+  (op name)
   (1 parse:fun-code))
 
 (deflayout parse:defmethod-form () ()
-  (op parse:name 1 parse:qualifiers)
+  (op name 1 parse:qualifiers)
   (1 parse:fun-code))
 
 (deflayout parse:lambda-form () ()
@@ -2019,7 +2020,7 @@ ASSUMES we never focus a plain list body."
 ;;; completions
 (defun render-completion (cand index state rect &optional (package-prefix ""))
   (when (plusp (tui:rect-rows rect))
-    (let ((text (parse:name (anchor state)))
+    (let ((text (name (anchor state)))
           (selectedp (= index (selection state))))
       (flet ((style (bold)
                (tui-sys:make-style

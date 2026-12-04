@@ -3151,7 +3151,6 @@ Any binding forces a symbol match.
 
 (defform (defun &or (name &lambda fun-code)
            ((setf-op name) &lambda fun-code))
-
          :binds ((fun-code :block name)))
 
 (defmethod location-env ((node defun-form) id outer-env)

@@ -1119,7 +1119,7 @@ A package prefix on `node' restricts candidates to that package and visibility."
                      (parse::function-bindings (environment-at-uncached (stack buffer))))
               (let ((name (ensure-car entry)))
                 (when (and (typep name 'parse:symbol-ref) (parse:home-package name))
-                  (collect (intern (parse:name name) (parse:home-package name))))))
+                  (collect (intern (name name) (parse:home-package name))))))
             (dolist (loaded (list-all-packages))
               (do-symbols (symbol loaded)
                 ;; collect exported or current-package internal symbols
@@ -1139,7 +1139,7 @@ A package prefix on `node' restricts candidates to that package and visibility."
 (defmethod handle-key ((node parse:symbol-ref) view location buffer event)
   (declare (ignore view))
   (when (is-regular-char-event event)
-    (let* ((name (parse:name node))
+    (let* ((name (name node))
            (prefix (symbol-ref-prefix node (buffer-package buffer)))
            (home (if prefix (parse:home-package node) (buffer-package buffer)))
            (c (tui-sys:event-kind event)))
