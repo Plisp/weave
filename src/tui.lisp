@@ -916,6 +916,10 @@ Uses shared scratch cells and clears the touched scratch area on exit."
             always (and (= 1 (tui:rect-rows measured))
                         (<= (incf used (tui:rect-cols measured)) width))))))
 
+(defvar *horizontal* '((0 . nil)))
+
+(defvar *vertical* '((0 . t)))
+
 (defun ref-list-indentation (elements locate stack context rect keys)
   (let* ((max-width (max 1
                          (min (tui:rect-cols rect) (- *column-limit* (tui:rect-x rect)))))
@@ -931,7 +935,7 @@ Uses shared scratch cells and clears the touched scratch area on exit."
                  (when-let (rule (getf keys :layout-rule))
                    (and (listp rule) rule))))
       (when (eq (getf rule :break) :mandatory)
-        (return-from ref-list-indentation '((0 . t))))
+        (return-from ref-list-indentation *vertical*))
       (when (getf rule :compact-body)
         (return-from ref-list-indentation
          (if (compact-layout-p elements rule locate stack context rect keys)
@@ -995,7 +999,7 @@ Uses shared scratch cells and clears the touched scratch area on exit."
           do (when (and (> (tui:rect-rows measured) 1)
                         (not (let ((rule (getf keys :layout-rule)))
                                (and (listp rule) (eq (getf rule :style) :list)))))
-               (return-from ref-list-indentation '((0 . t))))
+               (return-from ref-list-indentation *vertical*))
              ;; line wrap
              (when (and (plusp count)
                         (not (typep previous 'parse::dot-marker))
@@ -1017,7 +1021,7 @@ Uses shared scratch cells and clears the touched scratch area on exit."
              (setf previous element))
     (when (plusp count)
       (push (cons 0 count) rows))
-    (or (nreverse rows) '((0 . nil)))))
+    (or (nreverse rows) *horizontal*)))
 
 (defmethod render-node
   ((l ref-list) stack context rect
@@ -1133,10 +1137,6 @@ recursively unless `delimited' is :shallow. It's opening parens is selectable."
   (make-instance 'tui:view
    :rect (tui:clamp-rect (tui:copy-rect rect :rows 1 :cols (tui-sys:display-width line))
           rect)))
-
-(defvar *horizontal* '((0 . nil)))
-
-(defvar *vertical* '((0 . t)))
 
 (defun render-literal-text (node text stack context rect)
   (let* ((location (car stack))
@@ -1295,7 +1295,7 @@ rest indented by 1, keeping keywords in pairs."
                                (push (cons 1 count) rows))
                              (return (nreverse rows)))))
       (cond
-        ((fits (cons (tui:rect-cols name-rect) widths)) '((0 . nil)))
+        ((fits (cons (tui:rect-cols name-rect) widths)) *horizontal*)
         ((or (null keyword-start) (>= keyword-start (length widths)))
          (if-let (arg1 (first arguments))
            (let ((cols (tui:rect-cols (measure-node arg1
@@ -1729,14 +1729,14 @@ pairs building new elements of &rest and &body slots."))
               :measuring measuring
               :indent spec
               (slot-render-keys node slot))))
-    ((eq item 'op)
-     (render-symbol-space (parse:resolve (op node))
-      (make-location :node node :id 'op) stack context rect measuring
-      (parse:reader-marker-p (op node))))
     ((and (eq item 'op)
           (typep node '(or parse:defun-form parse:defmethod-form))
           (slot-boundp node 'parse:setf-op))
      (render-setf-function-name node stack context rect measuring))
+    ((eq item 'op)
+     (render-symbol-space (parse:resolve (op node))
+      (make-location :node node :id 'op) stack context rect measuring
+      (parse:reader-marker-p (op node))))
     ((symbolp item)
      (apply #'render-node (funcall item node)
             (cons (make-location :node node :id item) stack) context rect
@@ -2260,14 +2260,14 @@ as `viewport'."
               (rect (staging-to-absolute-coordinates (tui:rect view) viewport buffer-rect))
               (real-stack-len (count-if-not
                                (lambda (l)
-                                 (trivia:match (location-node l)
+                                 (typecase (location-node l)
                                    ;; determined by indent
-                                   ((and (class parse:irregular-form) node)
+                                   (parse:irregular-form
                                     (let ((id (location-id l)))
                                       (cond
                                         ((symbolp id) t)
                                         ((listp id) (<= (length id) 2)))))
-                                   ((class parse:reader-marker) t)))
+                                   (parse:reader-marker t)))
                                stack))
               (i (cond
                    ((<= 0 real-stack-len (1- (length *grayramp*)))

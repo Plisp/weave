@@ -1149,9 +1149,7 @@ A package prefix on `node' restricts candidates to that package and visibility."
                                   (buffer-package buffer))
                                  :test #'string-equal))
                      (let ((name (string-trim '(#\:) name)))
-                       (if (emptyp name)
-                           (find-package "KEYWORD")
-                           (find-package name)))
+                       (if (emptyp name) (find-package "KEYWORD") (find-package name)))
                      home))
                (replace-ref (name home prefix &optional (refilter t))
                  (declare (ignore home))
@@ -1457,7 +1455,7 @@ already and focuses the hole. Saves history and returns true."
                         when (and (not (eq other slot)) (slot-boundp node other))
                         append (list (make-keyword other) (slot-value node other)))))))
 
-(defun layout-rubout (layout stack buffer)
+(defun layout-erase (layout stack buffer)
   "Deletes the focused element of a list slot, or restores the slot to its template."
   (let* ((loc (car stack))
          (node (location-node loc))
@@ -1504,7 +1502,7 @@ already and focuses the hole. Saves history and returns true."
       ((member (slot-kind layout slot) '(parse::&tree parse::&declarations))
        (rubout-tree-slot loc stack buffer)))))
 
-(defun layout-space (layout stack buffer)
+(defun layout-insert-jump (layout stack buffer)
   "Graphically inserts after, or jumps to the next adjacent hole."
   (let* ((loc (car stack))
          (node (location-node loc))
@@ -1535,7 +1533,8 @@ already and focuses the hole. Saves history and returns true."
                        buffer)
             (descend buffer next))
            ((and (member (cdr (assoc next (parse:form-slot-kinds (type-of node))))
-                         '(&rest &body parse::&tree parse::&declarations))
+                         '(&rest &body parse::&tree parse::&declarations
+                           parse::&rest-qualifiers))
                  (gen-list-p (node-at next-loc)))
             (insert-or-jump next-loc
              0 buffer stack
@@ -1543,6 +1542,7 @@ already and focuses the hole. Saves history and returns true."
            (t
             (setf (stack buffer) stack)
             (refocus buffer next)))))
+      ;; list insertions
       ((and template (consp id))
        (let ((rest-loc (make-location :node node :id slot))
              (nested (typep (funcall template) 'ref-list)))
@@ -1576,9 +1576,10 @@ already and focuses the hole. Saves history and returns true."
                   '(parse::&tree parse::&declarations))
       (wrap-in-list loc buffer stack))))
 
-(setf (gethash (tui-sys:make-event :kind #\rubout) *layout-key-handlers*) #'layout-rubout
-      (gethash (tui-sys:make-event :kind #\space) *layout-key-handlers*) #'layout-space
-      (gethash (tui-sys:make-event :kind #\() *layout-key-handlers*) #'layout-wrap)
+(setf (gethash (tui-sys:make-event :kind #\rubout) *layout-key-handlers*) 'layout-erase
+      (gethash (tui-sys:make-event :kind #\space) *layout-key-handlers*)
+      'layout-insert-jump
+      (gethash (tui-sys:make-event :kind #\() *layout-key-handlers*) 'layout-wrap)
 
 (defun under-qq-reader-wrapper-p (node id)
   (and (not (symbolp id))
@@ -1940,7 +1941,7 @@ the search query since the last search, displacing the focus."
   t)
 
 ;; switch buffer
-(setf (gethash (tui-sys:make-event :kind #\o :altp t) *ui-key-handlers*) #'switch-buffer)
+(setf (gethash (tui-sys:make-event :kind #\o :altp t) *ui-key-handlers*) 'switch-buffer)
 
 (defun save-focused-buffer (ui)
   (when-let (buffer (focused-buffer ui))
